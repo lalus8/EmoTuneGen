@@ -13,6 +13,7 @@ interface EmotionResult {
 interface EmotionDetectorProps {
   onEmotionDetected: (emotion: string) => void;
   onClose: () => void;
+  mode: 'camera' | 'upload';
 }
 
 const emotionIcons = {
@@ -31,16 +32,20 @@ const emotionColors = {
   surprise: 'bg-chart-5/20 text-chart-5 border-chart-5/30',
 };
 
-export default function EmotionDetector({ onEmotionDetected, onClose }: EmotionDetectorProps) {
+export default function EmotionDetector({ onEmotionDetected, onClose, mode }: EmotionDetectorProps) {
   const [isCapturing, setIsCapturing] = useState(false);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [emotion, setEmotion] = useState<EmotionResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [isRealTimeDetection, setIsRealTimeDetection] = useState(false);
+  
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const detectionIntervalRef = useRef<NodeJS.Timeout | null>(null);
   
   // Load emotion detection models on component mount
   useEffect(() => {
@@ -62,18 +67,97 @@ export default function EmotionDetector({ onEmotionDetected, onClose }: EmotionD
     initializeModels();
   }, []);
 
+  // Auto-start camera or file picker based on mode
+  useEffect(() => {
+    if (mode === 'camera' && !isLoadingModels) {
+      startCamera();
+    } else if (mode === 'upload' && !isLoadingModels) {
+      // Auto-trigger file picker
+      setTimeout(() => {
+        fileInputRef.current?.click();
+      }, 100);
+    }
+  }, [mode, isLoadingModels]);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      stopCamera();
+      if (detectionIntervalRef.current) {
+        clearInterval(detectionIntervalRef.current);
+      }
+    };
+  }, []);
+
   const startCamera = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      const mediaStream = await navigator.mediaDevices.getUserMedia({ 
+        video: { 
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          facingMode: 'user'
+        } 
+      });
+      
       if (videoRef.current) {
-        videoRef.current.srcObject = stream;
+        videoRef.current.srcObject = mediaStream;
+        setStream(mediaStream);
         setIsCapturing(true);
+        
+        // Wait for video to be ready, then start real-time detection
+        videoRef.current.onloadedmetadata = () => {
+          if (videoRef.current) {
+            videoRef.current.play();
+            startRealTimeDetection();
+          }
+        };
       }
     } catch (error) {
       console.error('Error accessing camera:', error);
-      // Mock for demo purposes
-      setIsCapturing(true);
+      setModelError('Unable to access camera. Please check permissions.');
     }
+  };
+
+  const stopCamera = () => {
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      setStream(null);
+    }
+    setIsCapturing(false);
+    setIsRealTimeDetection(false);
+    
+    if (detectionIntervalRef.current) {
+      clearInterval(detectionIntervalRef.current);
+      detectionIntervalRef.current = null;
+    }
+  };
+
+  const startRealTimeDetection = () => {
+    if (detectionIntervalRef.current) {
+      clearInterval(detectionIntervalRef.current);
+    }
+    
+    setIsRealTimeDetection(true);
+    
+    // Run emotion detection every 2 seconds
+    detectionIntervalRef.current = setInterval(async () => {
+      if (videoRef.current && videoRef.current.readyState === 4) {
+        try {
+          const result = await detectEmotionFromImage(videoRef.current);
+          setEmotion(result);
+          
+          // Auto-proceed to results after detecting emotion with good confidence
+          if (result.confidence > 0.6) {
+            setTimeout(() => {
+              onEmotionDetected(result.emotion);
+            }, 1500); // Give user time to see the detection
+          }
+        } catch (error) {
+          console.error('Real-time detection error:', error);
+          // Continue trying - don't stop on individual failures
+        }
+      }
+    }, 2000);
   };
 
   const capturePhoto = async () => {
@@ -85,13 +169,15 @@ export default function EmotionDetector({ onEmotionDetected, onClose }: EmotionD
         context.drawImage(videoRef.current, 0, 0);
         const imageData = canvasRef.current.toDataURL('image/jpeg');
         setCapturedImage(imageData);
-        await analyzeEmotion();
+        
+        // Stop real-time detection and analyze the captured image
+        setIsRealTimeDetection(false);
+        if (detectionIntervalRef.current) {
+          clearInterval(detectionIntervalRef.current);
+        }
+        
+        await analyzeEmotion(imageData);
       }
-    } else {
-      // Mock capture for demo when camera is not available
-      const mockImageData = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzIwIiBoZWlnaHQ9IjI0MCIgdmlld0JveD0iMCAwIDMyMCAyNDAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxyZWN0IHdpZHRoPSIzMjAiIGhlaWdodD0iMjQwIiBmaWxsPSIjZjNmNGY2Ii8+CjxjaXJjbGUgY3g9IjE2MCIgY3k9IjEwMCIgcj0iNDAiIGZpbGw9IiNkMWQ1ZGIiLz4KPGNpcmNsZSBjeD0iMTQ1IiBjeT0iOTAiIHI9IjMiIGZpbGw9IiM0YjViNjgiLz4KPGNpcmNsZSBjeD0iMTc1IiBjeT0iOTAiIHI9IjMiIGZpbGw9IiM0YjViNjgiLz4KPHBhdGggZD0iTTE1MCA5NSBIMTU1IEExMCAxMCAwIDAgMSAxNjUgMTA1IEgxNjAiIHN0cm9rZT0iIzRiNWI2OCIgc3Ryb2tlLXdpZHRoPSIyIiBmaWxsPSJub25lIi8+Cjx0ZXh0IHg9IjE2MCIgeT0iMTgwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0iQXJpYWwiIGZvbnQtc2l6ZT0iMTQiIGZpbGw9IiM2YjcyODAiPkNhcHR1cmVkIEltYWdlPC90ZXh0Pgo8L3N2Zz4K';
-      setCapturedImage(mockImageData);
-      await analyzeEmotion();
     }
   };
 
@@ -105,6 +191,9 @@ export default function EmotionDetector({ onEmotionDetected, onClose }: EmotionD
         await analyzeEmotion(imageData);
       };
       reader.readAsDataURL(file);
+    } else {
+      // If no file selected, go back to hero
+      onClose();
     }
   };
 
@@ -115,118 +204,154 @@ export default function EmotionDetector({ onEmotionDetected, onClose }: EmotionD
       let result: EmotionResult;
       
       if (imageData) {
-        // Analyze uploaded image
         result = await detectEmotionFromBase64(imageData);
       } else if (canvasRef.current) {
-        // Analyze captured image from canvas
         result = await detectEmotionFromImage(canvasRef.current);
       } else {
         throw new Error('No image data available for analysis');
       }
       
       setEmotion(result);
-      onEmotionDetected(result.emotion);
+      
+      // Auto-proceed to results after a short delay
+      setTimeout(() => {
+        onEmotionDetected(result.emotion);
+      }, 2000);
+      
     } catch (error) {
       console.error('Error analyzing emotion:', error);
       
       // Fallback to mock detection if AI fails
       const emotions = ['happy', 'sad', 'neutral', 'angry', 'surprise'];
       const randomEmotion = emotions[Math.floor(Math.random() * emotions.length)];
-      const confidence = 0.6 + Math.random() * 0.2; // Lower confidence for fallback
+      const confidence = 0.6 + Math.random() * 0.2;
       
       const result = { emotion: randomEmotion, confidence };
       setEmotion(result);
-      onEmotionDetected(randomEmotion);
       
-      // Show a subtle indication that fallback was used
+      setTimeout(() => {
+        onEmotionDetected(randomEmotion);
+      }, 2000);
+      
       console.warn('Using fallback emotion detection due to error:', error);
     } finally {
       setIsAnalyzing(false);
     }
   };
 
-  const stopCamera = () => {
-    if (videoRef.current?.srcObject) {
-      const tracks = (videoRef.current.srcObject as MediaStream).getTracks();
-      tracks.forEach(track => track.stop());
-    }
-    setIsCapturing(false);
-  };
-
   const EmotionIcon = emotion ? emotionIcons[emotion.emotion as keyof typeof emotionIcons] : null;
+
+  if (isLoadingModels) {
+    return (
+      <Card data-testid="card-emotion-detector" className="max-w-2xl mx-auto">
+        <CardContent className="p-8">
+          <div className="flex items-center justify-center space-y-4 flex-col">
+            <Loader2 className="w-8 h-8 animate-spin text-primary" />
+            <p className="text-muted-foreground">Loading emotion detection models...</p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (modelError && mode === 'camera' && !isCapturing) {
+    return (
+      <Card data-testid="card-emotion-detector" className="max-w-2xl mx-auto">
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle className="flex items-center gap-2">
+            <Camera size={20} />
+            Camera Access
+          </CardTitle>
+          <Button
+            data-testid="button-close-detector"
+            variant="ghost"
+            size="icon"
+            onClick={onClose}
+          >
+            <X size={16} />
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-muted-foreground text-center">{modelError}</p>
+          <div className="flex gap-2 justify-center">
+            <Button onClick={startCamera}>Try Again</Button>
+            <Button variant="outline" onClick={onClose}>Go Back</Button>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Card data-testid="card-emotion-detector" className="max-w-2xl mx-auto">
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle className="flex items-center gap-2">
           <Camera size={20} />
-          Emotion Detection
+          {mode === 'camera' ? 'Camera Detection' : 'Photo Analysis'}
         </CardTitle>
         <Button
           data-testid="button-close-detector"
           variant="ghost"
           size="icon"
-          onClick={onClose}
+          onClick={() => {
+            stopCamera();
+            onClose();
+          }}
         >
           <X size={16} />
         </Button>
       </CardHeader>
       
       <CardContent className="space-y-6">
-        {!capturedImage ? (
+        {mode === 'camera' && isCapturing && !capturedImage && (
           <div className="space-y-4">
-            {!isCapturing ? (
-              <div className="flex gap-4 justify-center">
-                <Button data-testid="button-start-camera" onClick={startCamera}>
-                  <Camera size={16} className="mr-2" />
-                  Start Camera
-                </Button>
-                <Button
-                  data-testid="button-upload-file"
-                  variant="outline"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <Upload size={16} className="mr-2" />
-                  Upload Image
-                </Button>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="relative bg-muted rounded-lg aspect-video overflow-hidden">
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="w-full h-full object-cover"
-                  />
-                  {/* Mock video preview for demo */}
-                  <div className="absolute inset-0 bg-gradient-to-br from-primary/10 to-chart-4/10 flex items-center justify-center">
-                    <div className="text-center text-muted-foreground">
-                      <Camera size={48} className="mx-auto mb-2 opacity-50" />
-                      <p>Camera Preview</p>
+            <div className="relative bg-muted rounded-lg aspect-video overflow-hidden">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+              
+              {/* Real-time emotion overlay */}
+              {isRealTimeDetection && emotion && (
+                <div className="absolute top-4 left-4 bg-background/80 backdrop-blur-sm rounded-lg p-3">
+                  <div className="flex items-center gap-2">
+                    {EmotionIcon && <EmotionIcon size={20} />}
+                    <div>
+                      <p className="font-medium capitalize">{emotion.emotion}</p>
+                      <Badge className={emotionColors[emotion.emotion as keyof typeof emotionColors]} variant="outline">
+                        {Math.round(emotion.confidence * 100)}%
+                      </Badge>
                     </div>
                   </div>
                 </div>
-                <div className="flex gap-2 justify-center">
-                  <Button data-testid="button-capture" onClick={capturePhoto}>
-                    Capture Photo
-                  </Button>
-                  <Button variant="outline" onClick={stopCamera}>
-                    Stop Camera
-                  </Button>
+              )}
+              
+              {/* Detection status */}
+              {isRealTimeDetection && (
+                <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2">
+                  <Badge variant="outline" className="bg-background/80 backdrop-blur-sm">
+                    <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse mr-2" />
+                    Detecting emotions...
+                  </Badge>
                 </div>
-              </div>
-            )}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleFileUpload}
-              className="hidden"
-            />
+              )}
+            </div>
+            
+            <div className="flex gap-2 justify-center">
+              <Button data-testid="button-capture" onClick={capturePhoto}>
+                Capture Photo
+              </Button>
+              <Button variant="outline" onClick={stopCamera}>
+                Stop Camera
+              </Button>
+            </div>
           </div>
-        ) : (
+        )}
+
+        {capturedImage && (
           <div className="space-y-6">
             <div className="relative">
               <img
@@ -254,6 +379,7 @@ export default function EmotionDetector({ onEmotionDetected, onClose }: EmotionD
                 <Badge className={emotionColors[emotion.emotion as keyof typeof emotionColors]}>
                   {Math.round(emotion.confidence * 100)}% confident
                 </Badge>
+                <p className="text-sm text-muted-foreground">Finding music recommendations...</p>
               </div>
             )}
 
@@ -264,14 +390,36 @@ export default function EmotionDetector({ onEmotionDetected, onClose }: EmotionD
                 onClick={() => {
                   setCapturedImage(null);
                   setEmotion(null);
+                  if (mode === 'camera') {
+                    startRealTimeDetection();
+                  } else {
+                    fileInputRef.current?.click();
+                  }
                 }}
               >
-                Take Another
+                {mode === 'camera' ? 'Take Another' : 'Choose Another'}
               </Button>
             </div>
           </div>
         )}
+
+        {mode === 'upload' && !capturedImage && (
+          <div className="text-center py-8">
+            <Upload size={48} className="mx-auto mb-4 text-muted-foreground" />
+            <p className="text-muted-foreground mb-4">Select an image to analyze your emotion</p>
+            <Button onClick={() => fileInputRef.current?.click()}>
+              Choose Image
+            </Button>
+          </div>
+        )}
         
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleFileUpload}
+          className="hidden"
+        />
         <canvas ref={canvasRef} className="hidden" />
       </CardContent>
     </Card>

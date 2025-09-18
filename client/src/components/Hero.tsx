@@ -36,7 +36,7 @@ export default function Hero({ onCameraClick, onUploadClick }: HeroProps) {
               Emotion-Based Music Recommender
             </p>
             <p className="text-sm text-muted-foreground max-w-md mx-auto">
-              Discover music that matches your mood. Use your camera or upload a photo to detect emotions and get personalized YouTube recommendations.
+              Discover music that matches your mood. Click once to start - we'll detect your emotions and find the perfect songs for you.
             </p>
           </div>
 
@@ -48,7 +48,7 @@ export default function Hero({ onCameraClick, onUploadClick }: HeroProps) {
               className="flex items-center gap-2 text-base"
             >
               <Camera size={20} />
-              Use Camera
+              Start Camera
             </Button>
             <Button
               data-testid="button-upload"

@@ -66,6 +66,7 @@ export default function EmoTune() {
           <EmotionDetector
             onEmotionDetected={handleEmotionDetected}
             onClose={handleCloseDetector}
+            mode={detectionMode}
           />
         </div>
       )}
